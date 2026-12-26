@@ -1,0 +1,8 @@
+{
+  "name": "winrust-antigravity-status",
+  "version": "1.0.0",
+  "description": "Shows live Antigravity agent status (thinking, active tool, waiting, idle) as a pill on the WinRust topbar.",
+  "author": "Kaankrby",
+  "homepage": "https://github.com/Kaankrby/winrust-antigravity-status",
+  "repository": "https://github.com/Kaankrby/winrust-antigravity-status"
+}

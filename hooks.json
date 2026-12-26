@@ -1,0 +1,42 @@
+{
+  "winrust-antigravity-status": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node scripts/status-hook.cjs PreInvocation",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/status-hook.cjs PreToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node scripts/status-hook.cjs PostToolUse",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node scripts/status-hook.cjs Stop",
+        "timeout": 5
+      }
+    ]
+  }
+}
