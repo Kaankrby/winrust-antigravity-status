@@ -65,6 +65,29 @@ function ensureHeartbeat(stateDir, iniPath) {
   child.unref();
 }
 
+function ensureTrayHelper(stateDir, iniPath) {
+  if (process.env.WINRUST_AGY_NO_HEARTBEAT === '1' || process.env.WINRUST_AGY_NO_TRAY === '1') return;
+  const trayExe = path.join(__dirname, '..', 'bin', 'antigravity-status-tray.exe');
+  if (!fs.existsSync(trayExe)) return;
+
+  const pidPath = path.join(stateDir, 'tray.pid');
+  try {
+    const existingPid = Number(readTextSafe(pidPath).trim());
+    if (isPidAlive(existingPid)) return;
+  } catch (_) {}
+
+  const child = spawn(
+    trayExe,
+    ['--state-dir', stateDir, '--ini', iniPath, '--auto-exit'],
+    {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }
+  );
+  child.unref();
+}
+
 function main() {
   let eventName = process.argv[2] || '';
   try {
@@ -111,6 +134,7 @@ function main() {
         });
 
         ensureHeartbeat(stateDir, iniPath);
+        ensureTrayHelper(stateDir, iniPath);
       }
     }
   } catch (_) {

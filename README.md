@@ -13,6 +13,10 @@ Repository: <https://github.com/Kaankrby/winrust-antigravity-status>
    - Expires quiet sessions (`idle`, `stopped`, `error`) after `idle_minutes` (default `5`).
    - Safety-expires silent busy sessions after `30` minutes.
    - Clears `status`/`until`, removes `heartbeat.pid`, and exits cleanly when Antigravity closes or no sessions remain.
+4. **Native Windows tray & popup helper** (`tray/AntigravityStatusTray.cs` → `bin/antigravity-status-tray.exe`, compiled with built-in Windows `csc.exe`): adds a colored status-dot icon to the system tray using `NOTIFYICON_VERSION_4`:
+   - **Hover**: shows a dark floating list of all active sessions (workspace, state badge, active tool detail / prompt snippet, elapsed time) without stealing focus.
+   - **Left-click**: pins the popup; click any session card to focus Antigravity.
+   - **Right-click**: quick menu (`Durum Listesini Göster`, `Antigravity'yi Öne Getir`, `Ayarları Aç`, `Çıkış`).
 
 ## Multi-session summary
 

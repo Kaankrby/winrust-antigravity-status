@@ -5,8 +5,14 @@ $WinRustMods = Join-Path $env:APPDATA 'WinRust\mods'
 $WinRustSettings = Join-Path $WinRustMods 'settings'
 $PluginDir = Join-Path $env:USERPROFILE '.gemini\config\plugins\winrust-antigravity-status'
 $PluginScripts = Join-Path $PluginDir 'scripts'
+$PluginTray = Join-Path $PluginDir 'tray'
+$PluginBin = Join-Path $PluginDir 'bin'
 
-New-Item -ItemType Directory -Force -Path $WinRustMods, $WinRustSettings, $PluginDir, $PluginScripts | Out-Null
+New-Item -ItemType Directory -Force -Path $WinRustMods, $WinRustSettings, $PluginDir, $PluginScripts, $PluginTray, $PluginBin | Out-Null
+
+# 0. Stop running tray helper before replacing/recompiling its exe
+Get-Process -Name 'antigravity-status-tray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Start-Sleep -Milliseconds 250
 
 # 1. Install WinRust mod (preserve UTF-8 without BOM + LF)
 $ModSrc = Join-Path $RepoRoot 'mods\antigravity-status.rhai'
@@ -28,10 +34,34 @@ foreach ($Script in @('state.cjs', 'status-hook.cjs', 'heartbeat.cjs')) {
     Copy-Item -Path (Join-Path $RepoRoot "scripts\$Script") -Destination (Join-Path $PluginScripts $Script) -Force
 }
 
+# 3. Copy and compile native Windows tray/popup helper (strict C# 5.0 via built-in csc.exe)
+$TraySrcLocal = Join-Path $RepoRoot 'tray\AntigravityStatusTray.cs'
+$TraySrcDst = Join-Path $PluginTray 'AntigravityStatusTray.cs'
+$TrayExe = Join-Path $PluginBin 'antigravity-status-tray.exe'
+Copy-Item -Path $TraySrcLocal -Destination $TraySrcDst -Force
+
+$Csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+if (-not (Test-Path $Csc)) {
+    throw "Built-in C# compiler not found at $Csc"
+}
+
+$CscOut = & $Csc /target:winexe /optimize+ /nologo /utf8output /codepage:65001 `
+    "/out:$TrayExe" `
+    /r:System.Windows.Forms.dll `
+    /r:System.Drawing.dll `
+    /r:System.Web.Extensions.dll `
+    $TraySrcDst 2>&1
+$CscCode = $LASTEXITCODE
+if ($CscOut) { Write-Host ($CscOut -join "`n") }
+if ($CscCode -ne 0) {
+    throw "csc.exe failed with exit code $CscCode"
+}
+
 Write-Host "Installed WinRust mod -> $ModDst"
 Write-Host "Installed Antigravity plugin -> $PluginDir"
+Write-Host "Compiled tray helper -> $TrayExe"
 
-# 3. Validate mod syntax with rs-launcher if installed
+# 4. Validate mod syntax with rs-launcher if installed
 $Launcher = 'C:\Program Files\rs-search\rs-launcher.exe'
 if (Test-Path $Launcher) {
     $TmpOut = [System.IO.Path]::GetTempFileName()
@@ -53,3 +83,12 @@ if (Test-Path $Launcher) {
         Remove-Item -Path $TmpOut, $TmpErr -Force -ErrorAction SilentlyContinue
     }
 }
+
+# 5. Launch tray helper detached so the icon appears immediately
+$PluginDataDir = Join-Path $env:USERPROFILE '.gemini\antigravity\plugin_data\winrust-antigravity-status'
+$TrayArgs = @('--ini', "`"$IniDst`"", '--auto-exit')
+if (Test-Path $PluginDataDir) {
+    $TrayArgs = @('--state-dir', "`"$PluginDataDir`"") + $TrayArgs
+}
+Start-Process -FilePath $TrayExe -ArgumentList $TrayArgs -WindowStyle Hidden
+Write-Host "Started tray helper."

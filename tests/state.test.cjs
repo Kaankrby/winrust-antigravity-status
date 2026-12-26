@@ -4,6 +4,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   formatToolName,
+  extractWorkspace,
+  extractToolDetail,
   applyHookEvent,
   pruneSessions,
   localTime,
@@ -161,4 +163,117 @@ test('renderIni preserves user prefix and idle_minutes and clears status/until w
   assert.equal(clearedMap.get('status'), '');
   assert.equal(clearedMap.get('until'), '');
   assert.equal(clearedMap.has('s.aaaa1111'), false);
+});
+
+test('extractWorkspace and extractToolDetail parse concise metadata', () => {
+  assert.deepEqual(
+    extractWorkspace({ workspacePaths: ['C:\\Users\\Dev\\MyProject\\'] }),
+    { workspace: 'MyProject', cwd: 'C:\\Users\\Dev\\MyProject\\' }
+  );
+  assert.deepEqual(
+    extractWorkspace({ cwd: '/home/dev/cool-app' }),
+    { workspace: 'cool-app', cwd: '/home/dev/cool-app' }
+  );
+  assert.deepEqual(extractWorkspace({}), { workspace: '', cwd: '' });
+
+  assert.equal(
+    extractToolDetail({ name: 'run_command', args: { toolSummary: 'Run unit tests', CommandLine: 'npm test' } }),
+    'Run unit tests'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'run_command', args: { CommandLine: 'echo hello world' } }),
+    'echo hello world'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'read_file', args: { Path: 'C:\\src\\app\\index.ts' } }),
+    'index.ts'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'search_web', args: { query: 'WinRust tray docs' } }),
+    'WinRust tray docs'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'invoke_subagent', args: { Role: 'Codebase Researcher' } }),
+    'Codebase Researcher'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'ask_question', args: { questions: [{ question: 'Which option?' }] } }),
+    'Which option?'
+  );
+  assert.equal(
+    extractToolDetail({ name: 'call_mcp_tool', args: { ServerName: 'supabase_mcp', ToolName: 'list_tables' } }),
+    'supabase_mcp'
+  );
+});
+
+test('applyHookEvent tracks and preserves session metadata and toolDetail lifecycle', () => {
+  const store = { sessions: {} };
+  const cid = 'deadbeef-1111-2222-3333-444455556666';
+
+  applyHookEvent(store, 'PreInvocation', {
+    conversationId: cid,
+    workspacePaths: ['C:\\Work\\Triangles'],
+    lastUserInput: 'Fix the failing build please',
+    modelName: 'gemini-pro',
+  }, 500);
+  let s = store.sessions.deadbeef;
+  assert.equal(s.id, cid);
+  assert.equal(s.workspace, 'Triangles');
+  assert.equal(s.cwd, 'C:\\Work\\Triangles');
+  assert.equal(s.prompt, 'Fix the failing build please');
+  assert.equal(s.model, 'gemini-pro');
+  assert.equal(s.startedAt, 500);
+  assert.equal(s.stateChangedAt, 500);
+  assert.equal(s.toolDetail, '');
+
+  // PreToolUse sets toolDetail and updates stateChangedAt; empty workspace/prompt must not overwrite
+  applyHookEvent(store, 'PreToolUse', {
+    conversationId: cid,
+    toolCall: { id: 'c1', name: 'edit_file', args: { Path: 'C:\\Work\\Triangles\\main.ts' } },
+  }, 510);
+  s = store.sessions.deadbeef;
+  assert.equal(s.state, 'Edit');
+  assert.equal(s.toolDetail, 'main.ts');
+  assert.equal(s.workspace, 'Triangles');
+  assert.equal(s.prompt, 'Fix the failing build please');
+  assert.equal(s.startedAt, 500);
+  assert.equal(s.stateChangedAt, 510);
+
+  // Second parallel tool replaces shown detail
+  applyHookEvent(store, 'PreToolUse', {
+    conversationId: cid,
+    toolCall: { id: 'c2', name: 'run_command', args: { toolSummary: 'Build app' } },
+  }, 515);
+  s = store.sessions.deadbeef;
+  assert.equal(s.state, 'Shell');
+  assert.equal(s.toolDetail, 'Build app');
+
+  // Finishing second tool falls back to first tool's detail
+  applyHookEvent(store, 'PostToolUse', {
+    conversationId: cid,
+    toolCall: { id: 'c2', name: 'run_command' },
+  }, 520);
+  s = store.sessions.deadbeef;
+  assert.equal(s.state, 'Edit');
+  assert.equal(s.toolDetail, 'main.ts');
+
+  // Finishing last tool clears toolDetail
+  applyHookEvent(store, 'PostToolUse', {
+    conversationId: cid,
+    toolCall: { id: 'c1', name: 'edit_file' },
+  }, 525);
+  s = store.sessions.deadbeef;
+  assert.equal(s.state, 'thinking');
+  assert.equal(s.toolDetail, '');
+
+  // Another PreInvocation preserves stateChangedAt when state is unchanged
+  applyHookEvent(store, 'PreInvocation', { conversationId: cid }, 530);
+  assert.equal(store.sessions.deadbeef.stateChangedAt, 525);
+
+  // Stop clears toolDetail and updates stateChangedAt
+  applyHookEvent(store, 'Stop', { conversationId: cid, terminationReason: 'NO_TOOL_CALL', fullyIdle: true }, 540);
+  s = store.sessions.deadbeef;
+  assert.equal(s.state, 'idle');
+  assert.equal(s.toolDetail, '');
+  assert.equal(s.stateChangedAt, 540);
 });

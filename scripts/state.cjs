@@ -10,6 +10,11 @@ const DEFAULT_IDLE_MINUTES = 5;
 const BUSY_MAX_SILENCE_S = 1800;
 const MAX_PILL_CHARS = 40;
 const MAX_TOOL_CHARS = 16;
+const MAX_WORKSPACE_CHARS = 36;
+const MAX_CWD_CHARS = 260;
+const MAX_DETAIL_CHARS = 48;
+const MAX_PROMPT_CHARS = 80;
+const MAX_MODEL_CHARS = 32;
 const QUIET = new Set(['idle', 'stopped', 'error']);
 const IGNORED_TOOLS = new Set(['update_focus', 'update_steps']);
 
@@ -85,11 +90,85 @@ function formatToolName(toolCall) {
   return (sanitizeText(tail) || 'tool').slice(0, MAX_TOOL_CHARS);
 }
 
+function basenameOf(rawPath) {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = sanitizeText(rawPath).replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : '';
+}
+
+function extractWorkspace(payload) {
+  const safe = payload && typeof payload === 'object' ? payload : {};
+  let raw = '';
+  if (Array.isArray(safe.workspacePaths) && typeof safe.workspacePaths[0] === 'string' && safe.workspacePaths[0].trim()) {
+    raw = safe.workspacePaths[0];
+  } else if (typeof safe.cwd === 'string' && safe.cwd.trim()) {
+    raw = safe.cwd;
+  }
+  const cwd = raw ? sanitizeText(raw).slice(0, MAX_CWD_CHARS) : '';
+  const workspace = cwd ? basenameOf(cwd).slice(0, MAX_WORKSPACE_CHARS) : '';
+  return { workspace, cwd };
+}
+
+function extractToolDetail(toolCall) {
+  if (!toolCall || typeof toolCall !== 'object') return '';
+  const rawName = typeof toolCall.name === 'string' ? toolCall.name.trim() : '';
+  const args = toolCall.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  let detail = '';
+
+  if (rawName === 'run_command') {
+    if (typeof args.toolSummary === 'string' && args.toolSummary.trim()) {
+      detail = args.toolSummary;
+    } else if (typeof args.CommandLine === 'string' && args.CommandLine.trim()) {
+      detail = args.CommandLine;
+    }
+  } else if (
+    rawName === 'read_file' ||
+    rawName === 'view_file' ||
+    rawName === 'write_file' ||
+    rawName === 'edit_file' ||
+    rawName === 'replace_file_content' ||
+    rawName === 'multi_replace_file_content'
+  ) {
+    detail = basenameOf(args.Path || args.TargetFile || args.AbsolutePath || '');
+  } else if (rawName === 'search_web') {
+    detail = typeof args.query === 'string' ? args.query : '';
+  } else if (rawName === 'grep_search' || rawName === 'find_by_name') {
+    detail = typeof args.Query === 'string' ? args.Query : (typeof args.Pattern === 'string' ? args.Pattern : '');
+  } else if (rawName === 'invoke_subagent') {
+    detail = typeof args.Role === 'string' ? args.Role : '';
+  } else if (rawName === 'ask_question') {
+    const q = Array.isArray(args.questions) && args.questions[0] && typeof args.questions[0].question === 'string'
+      ? args.questions[0].question
+      : '';
+    detail = q;
+  } else if (rawName === 'call_mcp_tool') {
+    detail = typeof args.ServerName === 'string' ? args.ServerName : '';
+  }
+
+  return detail ? sanitizeText(detail).slice(0, MAX_DETAIL_CHARS) : '';
+}
+
 function summarizeActiveTools(activeTools) {
   const values = activeTools ? Object.values(activeTools).filter(Boolean) : [];
   if (values.length === 0) return 'thinking';
   if (values.includes('waiting')) return 'waiting';
   return values[values.length - 1];
+}
+
+function summarizeActiveToolDetail(activeTools, toolDetails) {
+  if (!activeTools || !toolDetails) return '';
+  const entries = Object.entries(activeTools).filter((pair) => Boolean(pair[1]));
+  if (entries.length === 0) return '';
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (entries[i][1] === 'waiting') {
+      const waitDetail = toolDetails[entries[i][0]];
+      return typeof waitDetail === 'string' ? waitDetail : '';
+    }
+  }
+  const lastKey = entries[entries.length - 1][0];
+  return typeof toolDetails[lastKey] === 'string' ? toolDetails[lastKey] : '';
 }
 
 function sessionKey(conversationId) {
@@ -110,21 +189,64 @@ function applyHookEvent(store, eventName, payload, nowSec) {
   const safePayload = payload && typeof payload === 'object' ? payload : {};
   const key = sessionKey(safePayload.conversationId);
   const existing = store.sessions[key];
-  const entry = existing && typeof existing === 'object'
+  const isNew = !(existing && typeof existing === 'object');
+  const prevState = !isNew && typeof existing.state === 'string' ? existing.state : 'thinking';
+
+  const entry = !isNew
     ? {
-        state: typeof existing.state === 'string' ? existing.state : 'thinking',
+        id: typeof existing.id === 'string' && existing.id ? existing.id : key,
+        state: prevState,
         activeTools: existing.activeTools && typeof existing.activeTools === 'object'
           ? { ...existing.activeTools }
           : {},
+        toolDetails: existing.toolDetails && typeof existing.toolDetails === 'object'
+          ? { ...existing.toolDetails }
+          : {},
+        toolDetail: typeof existing.toolDetail === 'string' ? existing.toolDetail : '',
+        workspace: typeof existing.workspace === 'string' ? existing.workspace : '',
+        cwd: typeof existing.cwd === 'string' ? existing.cwd : '',
+        prompt: typeof existing.prompt === 'string' ? existing.prompt : '',
+        model: typeof existing.model === 'string' ? existing.model : '',
+        startedAt: Number.isFinite(existing.startedAt) ? existing.startedAt : nowSec,
+        stateChangedAt: Number.isFinite(existing.stateChangedAt) ? existing.stateChangedAt : nowSec,
         updatedAt: Number.isFinite(existing.updatedAt) ? existing.updatedAt : nowSec,
         lastEventAt: Number.isFinite(existing.lastEventAt) ? existing.lastEventAt : nowSec,
       }
     : {
+        id: typeof safePayload.conversationId === 'string' && safePayload.conversationId.trim()
+          ? safePayload.conversationId.trim()
+          : key,
         state: 'thinking',
         activeTools: {},
+        toolDetails: {},
+        toolDetail: '',
+        workspace: '',
+        cwd: '',
+        prompt: '',
+        model: '',
+        startedAt: nowSec,
+        stateChangedAt: nowSec,
         updatedAt: nowSec,
         lastEventAt: nowSec,
       };
+
+  if (typeof safePayload.conversationId === 'string' && safePayload.conversationId.trim()) {
+    entry.id = safePayload.conversationId.trim();
+  }
+
+  const ws = extractWorkspace(safePayload);
+  if (ws.workspace) entry.workspace = ws.workspace;
+  if (ws.cwd) entry.cwd = ws.cwd;
+
+  if (typeof safePayload.lastUserInput === 'string') {
+    const cleanPrompt = sanitizeText(safePayload.lastUserInput).slice(0, MAX_PROMPT_CHARS);
+    if (cleanPrompt) entry.prompt = cleanPrompt;
+  }
+
+  if (typeof safePayload.modelName === 'string') {
+    const cleanModel = sanitizeText(safePayload.modelName).slice(0, MAX_MODEL_CHARS);
+    if (cleanModel) entry.model = cleanModel;
+  }
 
   const tc = safePayload.toolCall;
   const tid = String(
@@ -137,22 +259,32 @@ function applyHookEvent(store, eventName, payload, nowSec) {
 
   if (eventName === 'PreInvocation') {
     entry.activeTools = {};
+    entry.toolDetails = {};
+    entry.toolDetail = '';
     entry.state = 'thinking';
   } else if (eventName === 'PreToolUse') {
     const label = formatToolName(tc);
     if (label !== null) {
       delete entry.activeTools[tid];
       entry.activeTools[tid] = label;
+      const detail = extractToolDetail(tc);
+      delete entry.toolDetails[tid];
+      if (detail) entry.toolDetails[tid] = detail;
       entry.state = summarizeActiveTools(entry.activeTools);
+      entry.toolDetail = summarizeActiveToolDetail(entry.activeTools, entry.toolDetails);
     }
   } else if (eventName === 'PostToolUse') {
     const label = formatToolName(tc);
     if (label !== null) {
       delete entry.activeTools[tid];
+      delete entry.toolDetails[tid];
       entry.state = summarizeActiveTools(entry.activeTools);
+      entry.toolDetail = summarizeActiveToolDetail(entry.activeTools, entry.toolDetails);
     }
   } else if (eventName === 'Stop') {
     entry.activeTools = {};
+    entry.toolDetails = {};
+    entry.toolDetail = '';
     const reason = safePayload.terminationReason;
     if (reason === 'ERROR') {
       entry.state = 'error';
@@ -163,6 +295,10 @@ function applyHookEvent(store, eventName, payload, nowSec) {
     } else {
       entry.state = 'idle';
     }
+  }
+
+  if (isNew || entry.state !== prevState) {
+    entry.stateChangedAt = nowSec;
   }
 
   entry.updatedAt = nowSec;
@@ -369,7 +505,10 @@ module.exports = {
   QUIET,
   IGNORED_TOOLS,
   formatToolName,
+  extractWorkspace,
+  extractToolDetail,
   summarizeActiveTools,
+  summarizeActiveToolDetail,
   sessionKey,
   applyHookEvent,
   pruneSessions,
