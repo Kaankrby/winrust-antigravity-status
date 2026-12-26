@@ -126,15 +126,20 @@ function main() {
         if (!alive) {
           store.sessions = {};
           writeFileSafe(statePath, JSON.stringify(store));
-          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec));
+          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec, undefined, { antigravityRunning: false }));
           return true;
         }
 
         pruneSessions(store, nowSec, opts);
         const keys = Object.keys(store.sessions);
         if (keys.length === 0) {
+          if (opts.keepIdle) {
+            writeFileSafe(statePath, JSON.stringify(store));
+            writeFileSafe(iniPath, renderIni(existingIni, store, nowSec, undefined, { antigravityRunning: true }));
+            return false;
+          }
           writeFileSafe(statePath, JSON.stringify(store));
-          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec));
+          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec, undefined, { antigravityRunning: false }));
           return true;
         }
 
@@ -142,7 +147,7 @@ function main() {
           store.sessions[key].updatedAt = nowSec;
         }
         writeFileSafe(statePath, JSON.stringify(store));
-        writeFileSafe(iniPath, renderIni(existingIni, store, nowSec));
+        writeFileSafe(iniPath, renderIni(existingIni, store, nowSec, undefined, { antigravityRunning: true }));
         return false;
       });
     } catch (_) {

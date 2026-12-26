@@ -11,8 +11,12 @@ $PluginBin = Join-Path $PluginDir 'bin'
 New-Item -ItemType Directory -Force -Path $WinRustMods, $WinRustSettings, $PluginDir, $PluginScripts, $PluginTray, $PluginBin | Out-Null
 
 # 0. Stop running tray helper before replacing/recompiling its exe
-Get-Process -Name 'antigravity-status-tray' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 250
+$OldProcs = Get-Process -Name 'antigravity-status-tray' -ErrorAction SilentlyContinue
+if ($OldProcs) {
+    $OldProcs | Stop-Process -Force -ErrorAction SilentlyContinue
+    $OldProcs | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+}
+Start-Sleep -Milliseconds 300
 
 # 1. Install WinRust mod (preserve UTF-8 without BOM + LF)
 $ModSrc = Join-Path $RepoRoot 'mods\antigravity-status.rhai'
@@ -45,8 +49,10 @@ if (-not (Test-Path $Csc)) {
     throw "Built-in C# compiler not found at $Csc"
 }
 
+$TrayExeTmp = "$TrayExe.new"
+if (Test-Path $TrayExeTmp) { Remove-Item $TrayExeTmp -Force -ErrorAction SilentlyContinue }
 $CscOut = & $Csc /target:winexe /optimize+ /nologo /utf8output /codepage:65001 `
-    "/out:$TrayExe" `
+    "/out:$TrayExeTmp" `
     /r:System.Windows.Forms.dll `
     /r:System.Drawing.dll `
     /r:System.Web.Extensions.dll `
@@ -56,6 +62,12 @@ if ($CscOut) { Write-Host ($CscOut -join "`n") }
 if ($CscCode -ne 0) {
     throw "csc.exe failed with exit code $CscCode"
 }
+$OldProcs2 = Get-Process -Name 'antigravity-status-tray' -ErrorAction SilentlyContinue
+if ($OldProcs2) {
+    $OldProcs2 | Stop-Process -Force -ErrorAction SilentlyContinue
+    $OldProcs2 | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue
+}
+Move-Item -Path $TrayExeTmp -Destination $TrayExe -Force
 
 Write-Host "Installed WinRust mod -> $ModDst"
 Write-Host "Installed Antigravity plugin -> $PluginDir"

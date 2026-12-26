@@ -12,9 +12,11 @@ Repository: <https://github.com/Kaankrby/winrust-antigravity-status>
    - Renews `until` while sessions remain active (without resetting `lastEventAt`).
    - Expires quiet sessions (`idle`, `stopped`, `error`) after `idle_minutes` (default `5`).
    - Safety-expires silent busy sessions after `30` minutes.
-   - Clears `status`/`until`, removes `heartbeat.pid`, and exits cleanly when Antigravity closes or no sessions remain.
+   - Keeps showing `<prefix> · idle` on the bar after sessions expire while Antigravity is running (controlled by `keep_idle`, default `true`).
+   - Clears `status`/`until`, removes `heartbeat.pid`, and exits cleanly when Antigravity closes (or immediately after sessions expire if `keep_idle = false`).
 4. **Native Windows tray & popup helper** (`tray/AntigravityStatusTray.cs` → `bin/antigravity-status-tray.exe`, compiled with built-in Windows `csc.exe`): adds a colored status-dot icon to the system tray using `NOTIFYICON_VERSION_4`:
-   - **Hover**: shows a dark floating list of all active sessions (workspace, state badge, active tool detail / prompt snippet, elapsed time) without stealing focus.
+   - **Bar pill hover / click**: hovering or left-clicking directly on the bar pill (in addition to the tray icon) opens or pins the floating session list directly above/below the pill. Accounts for WinRust taskbar power/keyboard buttons (`topbar-no-power.txt`, `topbar-keyboard.txt`, `topbar-no-bar-hibernate.txt`).
+   - **Tray hover**: shows a dark floating list of all active sessions (workspace, state badge, active tool detail / prompt snippet, elapsed time) without stealing focus.
    - **Left-click**: pins the popup; click any session card to focus Antigravity.
    - **Right-click**: quick menu (`Durum Listesini Göster`, `Antigravity'yi Öne Getir`, `Ayarları Aç`, `Çıkış`).
 
@@ -49,10 +51,14 @@ Open the mod's settings file via WinRust Mod Store (**Installed → Antigravity 
 ```ini
 prefix = AGY
 idle_minutes = 5
+keep_idle = true
+pill_x_offset = 0
 ```
 
 - `prefix`: pill label prefix (default `Antigravity`, max 16 chars).
-- `idle_minutes`: minutes before `idle` / `stopped` / `error` sessions hide (default `5`, clamped `0.5`–`120`).
+- `idle_minutes`: minutes before `idle` / `stopped` / `error` sessions expire (default `5`, clamped `0.5`–`120`).
+- `keep_idle`: keep `<prefix> · idle` visible on the bar while Antigravity is running even after sessions expire (default `true`; set `false` to hide immediately when no session is active).
+- `pill_x_offset`: optional horizontal pixel offset (default `0`, clamped `-800`–`800`) to fine-tune direct bar-pill hover alignment.
 
 ## Test
 

@@ -130,7 +130,7 @@ function main() {
           applyHookEvent(store, eventName, payload, nowSec);
           pruneSessions(store, nowSec, opts);
           writeFileSafe(statePath, JSON.stringify(store));
-          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec));
+          writeFileSafe(iniPath, renderIni(existingIni, store, nowSec, undefined, { antigravityRunning: true }));
         });
 
         ensureHeartbeat(stateDir, iniPath);

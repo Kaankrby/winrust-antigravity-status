@@ -277,3 +277,33 @@ test('applyHookEvent tracks and preserves session metadata and toolDetail lifecy
   assert.equal(s.toolDetail, '');
   assert.equal(s.stateChangedAt, 540);
 });
+
+test('renderIni keeps AGY · idle when Antigravity is running and preserves keep_idle and pill_x_offset', () => {
+  const baseIni = 'prefix = AGY\npill_x_offset = -12\n';
+
+  // Default keep_idle=true + running => show idle
+  const kept = renderIni(baseIni, { sessions: {} }, 1700000000, 75, { antigravityRunning: true });
+  const keptMap = parseIni(kept);
+  assert.equal(keptMap.get('prefix'), 'AGY');
+  assert.equal(keptMap.get('pill_x_offset'), '-12');
+  assert.equal(keptMap.get('status'), 'AGY · idle');
+  assert.equal(keptMap.get('until'), localTime(1700000075));
+
+  // keep_idle=false + running => clear status/until and preserve option
+  const disabledIni = 'prefix = AGY\nkeep_idle = false\npill_x_offset = -12\n';
+  const hidden = renderIni(disabledIni, { sessions: {} }, 1700000000, 75, { antigravityRunning: true });
+  const hiddenMap = parseIni(hidden);
+  assert.equal(hiddenMap.get('keep_idle'), 'false');
+  assert.equal(hiddenMap.get('pill_x_offset'), '-12');
+  assert.equal(hiddenMap.get('status'), '');
+  assert.equal(hiddenMap.get('until'), '');
+
+  // keep_idle=true + not running => clear status/until and preserve option
+  const closedIni = 'prefix = AGY\nkeep_idle = true\npill_x_offset = -12\n';
+  const closed = renderIni(closedIni, { sessions: {} }, 1700000000, 75, { antigravityRunning: false });
+  const closedMap = parseIni(closed);
+  assert.equal(closedMap.get('keep_idle'), 'true');
+  assert.equal(closedMap.get('pill_x_offset'), '-12');
+  assert.equal(closedMap.get('status'), '');
+  assert.equal(closedMap.get('until'), '');
+});

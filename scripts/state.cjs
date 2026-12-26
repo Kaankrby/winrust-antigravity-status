@@ -3,10 +3,11 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const HEAD = '# antigravity-status: written by the winrust-antigravity-status plugin (optional: prefix, idle_minutes)\n';
+const HEAD = '# antigravity-status: written by the winrust-antigravity-status plugin (optional: prefix, idle_minutes, keep_idle)\n';
 const STALE_S = 75;
 const DEFAULT_PREFIX = 'Antigravity';
 const DEFAULT_IDLE_MINUTES = 5;
+const DEFAULT_KEEP_IDLE = true;
 const BUSY_MAX_SILENCE_S = 1800;
 const MAX_PILL_CHARS = 40;
 const MAX_TOOL_CHARS = 16;
@@ -372,13 +373,28 @@ function readUserOptions(iniMap) {
     }
   }
 
+  const hasKeepIdle = iniMap.has('keep_idle');
+  const rawKeepIdle = hasKeepIdle ? sanitizeText(iniMap.get('keep_idle')) : '';
+  let keepIdle = DEFAULT_KEEP_IDLE;
+  if (rawKeepIdle) {
+    const lower = rawKeepIdle.toLowerCase();
+    if (lower === 'false' || lower === '0' || lower === 'no') {
+      keepIdle = false;
+    } else if (lower === 'true' || lower === '1' || lower === 'yes') {
+      keepIdle = true;
+    }
+  }
+
   return {
     prefix,
     idleMinutes,
+    keepIdle,
     hasPrefix,
     rawPrefix,
     hasIdleMinutes,
     rawIdleMinutes,
+    hasKeepIdle,
+    rawKeepIdle,
   };
 }
 
@@ -405,9 +421,11 @@ function buildSummary(states, prefix = DEFAULT_PREFIX) {
   return text.length > MAX_PILL_CHARS ? text.slice(0, MAX_PILL_CHARS) : text;
 }
 
-function renderIni(existingIniText, store, nowSec, staleSec = STALE_S) {
+function renderIni(existingIniText, store, nowSec, staleSec = STALE_S, extraOpts = {}) {
   const iniMap = parseIni(existingIniText);
   const opts = readUserOptions(iniMap);
+  const hasPillXOffset = iniMap.has('pill_x_offset');
+  const rawPillXOffset = hasPillXOffset ? sanitizeText(iniMap.get('pill_x_offset')) : '';
   const sessions = (store && store.sessions && typeof store.sessions === 'object')
     ? store.sessions
     : {};
@@ -428,9 +446,21 @@ function renderIni(existingIniText, store, nowSec, staleSec = STALE_S) {
   const lines = [HEAD.trimEnd()];
   if (opts.hasPrefix) lines.push(`prefix = ${opts.rawPrefix}`);
   if (opts.hasIdleMinutes) lines.push(`idle_minutes = ${opts.rawIdleMinutes}`);
-  lines.push(`status = ${buildSummary(states, opts.prefix)}`);
-  lines.push(`until = ${keys.length === 0 ? '' : localTime(newest + staleSec)}`);
-  for (const sl of sessionLines) lines.push(sl);
+  if (opts.hasKeepIdle) lines.push(`keep_idle = ${opts.rawKeepIdle}`);
+  if (hasPillXOffset) lines.push(`pill_x_offset = ${rawPillXOffset}`);
+  if (keys.length === 0) {
+    if (extraOpts && extraOpts.antigravityRunning && opts.keepIdle) {
+      lines.push(`status = ${buildSummary(['idle'], opts.prefix)}`);
+      lines.push(`until = ${localTime(nowSec + staleSec)}`);
+    } else {
+      lines.push('status = ');
+      lines.push('until = ');
+    }
+  } else {
+    lines.push(`status = ${buildSummary(states, opts.prefix)}`);
+    lines.push(`until = ${localTime(newest + staleSec)}`);
+    for (const sl of sessionLines) lines.push(sl);
+  }
 
   return lines.join('\n') + '\n';
 }
@@ -500,6 +530,7 @@ module.exports = {
   STALE_S,
   DEFAULT_PREFIX,
   DEFAULT_IDLE_MINUTES,
+  DEFAULT_KEEP_IDLE,
   BUSY_MAX_SILENCE_S,
   MAX_PILL_CHARS,
   QUIET,

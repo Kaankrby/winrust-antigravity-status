@@ -108,6 +108,38 @@ namespace WinRustAntigravityStatus
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        public const int VK_LBUTTON = 0x01;
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetProcessDPIAware();
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetForegroundWindow();
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        public static extern int GetClassNameW(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("powrprof.dll")]
+        public static extern bool IsPwrHibernateAllowed();
     }
 
     internal sealed class SessionItem
@@ -144,6 +176,7 @@ namespace WinRustAntigravityStatus
     {
         public string Prefix;
         public double IdleMinutes;
+        public int PillXOffset;
         public string Summary;
         public string AggregateKind;
         public List<SessionItem> Sessions;
@@ -152,6 +185,7 @@ namespace WinRustAntigravityStatus
         {
             Prefix = "Antigravity";
             IdleMinutes = 5.0;
+            PillXOffset = 0;
             Summary = "";
             AggregateKind = "empty";
             Sessions = new List<SessionItem>();
@@ -202,6 +236,18 @@ namespace WinRustAntigravityStatus
                 }
             }
 
+            string rawOffset;
+            if (iniMap.TryGetValue("pill_x_offset", out rawOffset))
+            {
+                int parsedOff;
+                if (int.TryParse(rawOffset.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out parsedOff))
+                {
+                    if (parsedOff < -800) parsedOff = -800;
+                    if (parsedOff > 800) parsedOff = 800;
+                    snap.PillXOffset = parsedOff;
+                }
+            }
+
             long idleMaxSec = (long)Math.Round(snap.IdleMinutes * 60.0);
             string stateFile = PickNewestStateFile(explicitStateDir);
             List<SessionItem> items = new List<SessionItem>();
@@ -246,8 +292,16 @@ namespace WinRustAntigravityStatus
         {
             if (snap.Sessions.Count == 0)
             {
-                snap.AggregateKind = "empty";
-                snap.Summary = snap.Prefix + " · aktif oturum yok";
+                if (WindowHelper.IsAntigravityProcessRunning())
+                {
+                    snap.AggregateKind = "idle";
+                    snap.Summary = snap.Prefix + " · idle";
+                }
+                else
+                {
+                    snap.AggregateKind = "empty";
+                    snap.Summary = snap.Prefix + " · aktif oturum yok";
+                }
                 return;
             }
 
@@ -683,6 +737,285 @@ namespace WinRustAntigravityStatus
         }
     }
 
+    internal sealed class BarPillTracker
+    {
+        private readonly string _widgetsPath;
+        private readonly string _appDataDir;
+        private DateTime _lastWidgetsMtime = DateTime.MinValue;
+        private List<string> _cachedLines = new List<string>();
+        private float _scale = 1.0f;
+
+        public BarPillTracker()
+        {
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            _widgetsPath = Path.Combine(localAppData, "WinRust", "widgets.txt");
+            _appDataDir = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            RefreshScale();
+        }
+
+        private void RefreshScale()
+        {
+            try
+            {
+                using (Graphics g = Graphics.FromHwnd(IntPtr.Zero))
+                {
+                    if (g.DpiX > 0) _scale = g.DpiX / 96.0f;
+                }
+            }
+            catch
+            {
+                _scale = 1.0f;
+            }
+        }
+
+        private int Sc(int v)
+        {
+            return (int)(v * _scale);
+        }
+
+        private bool ReadOptFlag(string fileName)
+        {
+            try
+            {
+                string p = Path.Combine(_appDataDir, fileName);
+                if (!File.Exists(p)) return false;
+                string txt = File.ReadAllText(p, Encoding.UTF8).Trim();
+                return txt == "1" || string.Equals(txt, "true", StringComparison.OrdinalIgnoreCase);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private int ReadOptInt(string fileName, int fallback)
+        {
+            try
+            {
+                string p = Path.Combine(_appDataDir, fileName);
+                if (!File.Exists(p)) return fallback;
+                string txt = File.ReadAllText(p, Encoding.UTF8).Trim();
+                int v;
+                if (int.TryParse(txt, out v)) return v;
+            }
+            catch { }
+            return fallback;
+        }
+
+        private List<string> ReadWidgetsLines()
+        {
+            try
+            {
+                if (!File.Exists(_widgetsPath))
+                {
+                    _cachedLines = new List<string>();
+                    _lastWidgetsMtime = DateTime.MinValue;
+                    return _cachedLines;
+                }
+                DateTime mt = File.GetLastWriteTimeUtc(_widgetsPath);
+                if (mt != _lastWidgetsMtime)
+                {
+                    _lastWidgetsMtime = mt;
+                    List<string> next = new List<string>();
+                    string text;
+                    using (FileStream fs = new FileStream(_widgetsPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (StreamReader sr = new StreamReader(fs, Encoding.UTF8, true))
+                    {
+                        text = sr.ReadToEnd();
+                    }
+                    string[] rawLines = text.Split(new char[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < rawLines.Length && next.Count < 6; i++)
+                    {
+                        string t = rawLines[i].Trim();
+                        if (t.Length == 0) continue;
+                        if (t.Length > 40) t = t.Substring(0, 40);
+                        next.Add(t);
+                    }
+                    _cachedLines = next;
+                }
+            }
+            catch { }
+            return _cachedLines;
+        }
+
+        private static Size MeasureBarText(string text, Font font)
+        {
+            TextFormatFlags flags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding;
+            return TextRenderer.MeasureText(text, font, new Size(int.MaxValue, int.MaxValue), flags);
+        }
+
+        private Rectangle GetBarStrip(out bool isBottom)
+        {
+            Screen primary = Screen.PrimaryScreen;
+            Rectangle b = primary.Bounds;
+            Rectangle wa = primary.WorkingArea;
+            if (wa.Bottom < b.Bottom)
+            {
+                isBottom = true;
+                return new Rectangle(b.Left, wa.Bottom, b.Width, b.Bottom - wa.Bottom);
+            }
+            if (wa.Top > b.Top)
+            {
+                isBottom = false;
+                return new Rectangle(b.Left, b.Top, b.Width, wa.Top - b.Top);
+            }
+            isBottom = true;
+            int bh = Sc(48);
+            return new Rectangle(b.Left, b.Bottom - bh, b.Width, bh);
+        }
+
+        private static bool CanHibernate()
+        {
+            try
+            {
+                return Native.IsPwrHibernateAllowed();
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void GetPowerLayout(out int powerCount, out int powerW)
+        {
+            bool noPower = ReadOptFlag("topbar-no-power.txt");
+            bool keyboard = ReadOptFlag("topbar-keyboard.txt");
+            bool noBarHib = ReadOptFlag("topbar-no-bar-hibernate.txt");
+            powerCount = (keyboard ? 1 : 0) + (!noPower ? (2 + (!noBarHib && CanHibernate() ? 1 : 0)) : 0);
+            powerW = powerCount > 0 ? (Sc(4) + powerCount * Sc(32)) : 0;
+        }
+
+        public Rectangle GetPillRect(string prefix, int pillXOffset)
+        {
+            List<string> lines = ReadWidgetsLines();
+            if (lines.Count == 0) return Rectangle.Empty;
+
+            string matchPrefix = string.IsNullOrEmpty(prefix) ? "Antigravity" : prefix;
+            int targetIdx = -1;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                if (lines[i].StartsWith(matchPrefix + " ", StringComparison.Ordinal) || lines[i] == matchPrefix)
+                {
+                    targetIdx = i;
+                    break;
+                }
+            }
+            if (targetIdx < 0) return Rectangle.Empty;
+
+            RefreshScale();
+            bool isBottom;
+            Rectangle bar = GetBarStrip(out isBottom);
+
+            bool noClock = ReadOptFlag("topbar-no-clock.txt");
+            bool noLang = ReadOptFlag("topbar-no-lang.txt");
+            bool noNet = ReadOptFlag("topbar-no-network.txt");
+            bool noSound = ReadOptFlag("topbar-no-sound.txt");
+            int fontPct = ReadOptInt("topbar-font-pct.txt", 0);
+            if (fontPct <= 0) fontPct = 100;
+
+            float txtPx = Math.Max(1.0f, (float)Math.Round(((13 * fontPct) / 100) * _scale));
+            float smallPx = Math.Max(1.0f, (float)Math.Round(((12 * fontPct) / 100) * _scale));
+
+            int pad = Sc(6);
+            int end = bar.Right - pad;
+
+            using (Font fBold = new Font("Segoe UI", txtPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fSmall = new Font("Segoe UI", smallPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                int clockW = 0;
+                if (!noClock)
+                {
+                    string tm = DateTime.Now.ToString("HH:mm");
+                    string dt = DateTime.Now.ToShortDateString();
+                    int tw = MeasureBarText(tm, fBold).Width;
+                    int dw = MeasureBarText(dt, fSmall).Width;
+                    clockW = Math.Max(Math.Max(tw, dw) + 2 * Sc(6), Sc(72));
+                }
+                int clockLeft = end - clockW;
+
+                int powerCount;
+                int powerW;
+                GetPowerLayout(out powerCount, out powerW);
+                int powerLeft = clockLeft - powerW;
+
+                int langSlot = noLang ? 0 : 42;
+                int wifiSlot = noNet ? 0 : 32;
+                int volSlot = noSound ? 0 : 22;
+                bool hasBattery = (SystemInformation.PowerStatus.BatteryChargeStatus != BatteryChargeStatus.NoSystemBattery);
+                int batSlot = hasBattery ? 70 : 0;
+                int pill = wifiSlot + volSlot + batSlot;
+                int sysW = Sc(langSlot + (pill > 0 ? pill + 2 : 0));
+                int sysLeft = powerLeft - Sc(4) - sysW;
+
+                int cell = Math.Max(1, MeasureBarText("0", fSmall).Width);
+                int[] slotW = new int[lines.Count];
+                int totalWidW = Sc(4);
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    int want = MeasureBarText(lines[i], fSmall).Width + 2 * Sc(10);
+                    int w = ((want + cell - 1) / cell) * cell;
+                    slotW[i] = w;
+                    totalWidW += w + Sc(4);
+                }
+
+                int widLeft = sysLeft - totalWidW;
+                int pillX = widLeft + Sc(4);
+                for (int k = 0; k < targetIdx; k++)
+                {
+                    pillX += slotW[k] + Sc(4);
+                }
+                pillX += Sc(pillXOffset);
+                int pillW = slotW[targetIdx];
+
+                return new Rectangle(pillX - Sc(6), bar.Top, pillW + Sc(12), bar.Height);
+            }
+        }
+
+        public static bool IsFullscreenForeground()
+        {
+            IntPtr fg = Native.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+
+            StringBuilder cls = new StringBuilder(64);
+            Native.GetClassNameW(fg, cls, cls.Capacity);
+            string clsName = cls.ToString();
+            if (clsName == "Shell_TrayWnd" || clsName == "Progman" || clsName == "WorkerW" || clsName == "topbar")
+            {
+                return false;
+            }
+
+            Native.RECT r;
+            if (!Native.GetWindowRect(fg, out r)) return false;
+            Screen scr = Screen.FromHandle(fg);
+            Rectangle sb = scr.Bounds;
+            return r.Left <= sb.Left && r.Top <= sb.Top && r.Right >= sb.Right && r.Bottom >= sb.Bottom;
+        }
+
+        public string DescribeDebug(string prefix, int pillXOffset)
+        {
+            RefreshScale();
+            Screen primary = Screen.PrimaryScreen;
+            List<string> lines = ReadWidgetsLines();
+            int powerCount;
+            int powerW;
+            GetPowerLayout(out powerCount, out powerW);
+            Rectangle rect = GetPillRect(prefix, pillXOffset);
+            StringBuilder sb = new StringBuilder();
+            sb.AppendLine(string.Format("DPI scale: {0:F2}", _scale));
+            sb.AppendLine(string.Format("Primary Bounds: {0}", primary.Bounds));
+            sb.AppendLine(string.Format("Primary WorkingArea: {0}", primary.WorkingArea));
+            sb.AppendLine(string.Format("Prefix: '{0}', PillXOffset: {1}", prefix, pillXOffset));
+            sb.AppendLine(string.Format("Power layout: powerCount={0}, powerW={1}", powerCount, powerW));
+            sb.AppendLine(string.Format("widgets.txt lines ({0}):", lines.Count));
+            for (int i = 0; i < lines.Count; i++)
+            {
+                sb.AppendLine(string.Format("  [{0}] {1}", i, lines[i]));
+            }
+            sb.AppendLine(string.Format("Computed pillRect: {0}", rect));
+            return sb.ToString();
+        }
+    }
+
     internal sealed class StatusPopupForm : Form
     {
         private readonly string _explicitStateDir;
@@ -697,6 +1030,7 @@ namespace WinRustAntigravityStatus
 
         private StatusSnapshot _snapshot;
         private bool _isPinned;
+        private bool _isBarHover;
         private Point _lastAnchor;
         private Rectangle _lastAnchorRect;
         private int _scrollOffset;
@@ -812,6 +1146,16 @@ namespace WinRustAntigravityStatus
             catch { }
         }
 
+        public bool IsPinnedVisible
+        {
+            get { return Visible && _isPinned; }
+        }
+
+        public bool IsBarHoverVisible
+        {
+            get { return Visible && !_isPinned && _isBarHover; }
+        }
+
         public void ShowHover(Point anchor)
         {
             if (_isPinned && Visible)
@@ -819,10 +1163,31 @@ namespace WinRustAntigravityStatus
                 return;
             }
             _hoverCloseTimer.Stop();
+            _isBarHover = false;
             _lastAnchor = anchor;
             _lastAnchorRect = new Rectangle(anchor.X - Sc(26), anchor.Y - Sc(26), Sc(52), Sc(52));
             _isPinned = false;
             RefreshDataAndLayout(true);
+            if (!Visible)
+            {
+                Visible = true;
+            }
+            _refreshTimer.Start();
+            _hoverCloseTimer.Start();
+        }
+
+        public void ShowHoverOnRect(Rectangle anchorRect)
+        {
+            if (_isPinned && Visible)
+            {
+                return;
+            }
+            _hoverCloseTimer.Stop();
+            _isBarHover = true;
+            _isPinned = false;
+            _lastAnchor = new Point(anchorRect.X + anchorRect.Width / 2, anchorRect.Y + anchorRect.Height / 2);
+            RefreshDataAndLayout(true);
+            UpdateBridgeAnchorRect(anchorRect);
             if (!Visible)
             {
                 Visible = true;
@@ -847,9 +1212,32 @@ namespace WinRustAntigravityStatus
             ShowPinned(anchor);
         }
 
+        public void TogglePinnedOnRect(Rectangle anchorRect)
+        {
+            if (Visible && _isPinned)
+            {
+                HidePopup();
+                return;
+            }
+            _hoverCloseTimer.Stop();
+            _isBarHover = false;
+            _isPinned = true;
+            _lastAnchor = new Point(anchorRect.X + anchorRect.Width / 2, anchorRect.Y + anchorRect.Height / 2);
+            RefreshDataAndLayout(true);
+            UpdateBridgeAnchorRect(anchorRect);
+            if (!Visible)
+            {
+                Show();
+            }
+            Activate();
+            Native.SetForegroundWindow(Handle);
+            _refreshTimer.Start();
+        }
+
         public void ShowPinned(Point anchor)
         {
             _hoverCloseTimer.Stop();
+            _isBarHover = false;
             _lastAnchor = anchor;
             _lastAnchorRect = new Rectangle(anchor.X - Sc(26), anchor.Y - Sc(26), Sc(52), Sc(52));
             _isPinned = true;
@@ -863,9 +1251,29 @@ namespace WinRustAntigravityStatus
             _refreshTimer.Start();
         }
 
+        private void UpdateBridgeAnchorRect(Rectangle anchorRect)
+        {
+            int top = Math.Min(anchorRect.Top, Bottom);
+            int bot = Math.Max(anchorRect.Bottom, Top);
+            if (anchorRect.Top >= Bottom)
+            {
+                // Bottom bar: bridge from popup bottom down to bar bottom
+                top = Bottom - Sc(4);
+                bot = anchorRect.Bottom;
+            }
+            else if (anchorRect.Bottom <= Top)
+            {
+                // Top bar: bridge from bar top down to popup top
+                top = anchorRect.Top;
+                bot = Top + Sc(4);
+            }
+            _lastAnchorRect = new Rectangle(anchorRect.Left - Sc(6), top, anchorRect.Width + Sc(12), Math.Max(anchorRect.Height, bot - top));
+        }
+
         public void HidePopup()
         {
             _isPinned = false;
+            _isBarHover = false;
             _hoverCloseTimer.Stop();
             _refreshTimer.Stop();
             _hoveredRowIndex = -1;
@@ -1272,14 +1680,19 @@ namespace WinRustAntigravityStatus
         private readonly string _pidPath;
         private readonly TrayMessageWindow _msgWindow;
         private readonly StatusPopupForm _popup;
+        private readonly BarPillTracker _barTracker;
         private readonly ContextMenuStrip _menu;
         private readonly System.Windows.Forms.Timer _pollTimer;
+        private readonly System.Windows.Forms.Timer _barPollTimer;
         private readonly System.Windows.Forms.Timer _autoExitTimer;
         private readonly uint _taskbarCreatedMsg;
 
         private IntPtr _currentIcon = IntPtr.Zero;
         private string _lastIconKind = "";
         private string _lastTip = "";
+        private string _lastPrefix = "Antigravity";
+        private int _lastPillXOffset;
+        private bool _wasLeftDown;
         private int _lastLeftTick;
         private int _lastRightTick;
         private int _idleExitStrikes;
@@ -1316,6 +1729,7 @@ namespace WinRustAntigravityStatus
             _taskbarCreatedMsg = Native.RegisterWindowMessageW("TaskbarCreated");
 
             _popup = new StatusPopupForm(_explicitStateDir, _iniPath);
+            _barTracker = new BarPillTracker();
             _msgWindow = new TrayMessageWindow(this);
 
             _menu = new ContextMenuStrip();
@@ -1351,6 +1765,14 @@ namespace WinRustAntigravityStatus
             };
             _pollTimer.Start();
 
+            _barPollTimer = new System.Windows.Forms.Timer();
+            _barPollTimer.Interval = 80;
+            _barPollTimer.Tick += delegate
+            {
+                PollBarPill();
+            };
+            _barPollTimer.Start();
+
             if (_autoExit)
             {
                 _autoExitTimer = new System.Windows.Forms.Timer();
@@ -1363,11 +1785,51 @@ namespace WinRustAntigravityStatus
             }
         }
 
+        private void PollBarPill()
+        {
+            bool leftDown = (Native.GetAsyncKeyState(Native.VK_LBUTTON) & 0x8000) != 0;
+            bool leftRising = leftDown && !_wasLeftDown;
+            _wasLeftDown = leftDown;
+
+            Rectangle pillRect = _barTracker.GetPillRect(_lastPrefix, _lastPillXOffset);
+            if (pillRect.IsEmpty)
+            {
+                if (_popup.IsBarHoverVisible)
+                {
+                    _popup.ScheduleHoverClose();
+                }
+                return;
+            }
+
+            Point cur = Cursor.Position;
+            bool overPill = pillRect.Contains(cur);
+            if (overPill && !BarPillTracker.IsFullscreenForeground())
+            {
+                if (leftRising)
+                {
+                    int now = Environment.TickCount;
+                    if (unchecked(now - _lastLeftTick) > 180)
+                    {
+                        _lastLeftTick = now;
+                        _popup.TogglePinnedOnRect(pillRect);
+                    }
+                    return;
+                }
+                if (!_popup.IsPinnedVisible && !_popup.IsBarHoverVisible)
+                {
+                    _popup.ShowHoverOnRect(pillRect);
+                }
+            }
+            else if (_popup.IsBarHoverVisible)
+            {
+                _popup.ScheduleHoverClose();
+            }
+        }
+
         private void CheckAutoExit()
         {
-            StatusSnapshot snap = StateReader.Read(_explicitStateDir, _iniPath);
             bool alive = WindowHelper.IsAntigravityProcessRunning();
-            if (!alive && snap.Sessions.Count == 0)
+            if (!alive)
             {
                 _idleExitStrikes++;
                 if (_idleExitStrikes >= 2)
@@ -1439,6 +1901,8 @@ namespace WinRustAntigravityStatus
         private void AddTrayIcon(bool isInitial)
         {
             StatusSnapshot snap = StateReader.Read(_explicitStateDir, _iniPath);
+            _lastPrefix = snap.Prefix;
+            _lastPillXOffset = snap.PillXOffset;
             string kind = snap.AggregateKind;
             string tip = TruncateTip(snap.Summary);
 
@@ -1477,6 +1941,8 @@ namespace WinRustAntigravityStatus
         private void UpdateTrayIcon()
         {
             StatusSnapshot snap = StateReader.Read(_explicitStateDir, _iniPath);
+            _lastPrefix = snap.Prefix;
+            _lastPillXOffset = snap.PillXOffset;
             string kind = snap.AggregateKind;
             string tip = TruncateTip(snap.Summary);
 
@@ -1550,6 +2016,8 @@ namespace WinRustAntigravityStatus
                 _disposed = true;
                 _pollTimer.Stop();
                 _pollTimer.Dispose();
+                _barPollTimer.Stop();
+                _barPollTimer.Dispose();
                 if (_autoExitTimer != null)
                 {
                     _autoExitTimer.Stop();
@@ -1576,9 +2044,19 @@ namespace WinRustAntigravityStatus
         [STAThread]
         private static void Main(string[] args)
         {
+            try
+            {
+                Native.SetProcessDpiAwarenessContext(new IntPtr(-4));
+            }
+            catch
+            {
+                try { Native.SetProcessDPIAware(); } catch { }
+            }
+
             string stateDir = "";
             string iniPath = StateReader.DefaultIniPath();
             bool autoExit = false;
+            bool debugRect = false;
 
             for (int i = 0; i < args.Length; i++)
             {
@@ -1594,6 +2072,18 @@ namespace WinRustAntigravityStatus
                 {
                     autoExit = true;
                 }
+                else if (args[i] == "--debug-rect")
+                {
+                    debugRect = true;
+                }
+            }
+
+            if (debugRect)
+            {
+                StatusSnapshot snap = StateReader.Read(stateDir, iniPath);
+                BarPillTracker tracker = new BarPillTracker();
+                Console.Write(tracker.DescribeDebug(snap.Prefix, snap.PillXOffset));
+                return;
             }
 
             bool createdNew;
